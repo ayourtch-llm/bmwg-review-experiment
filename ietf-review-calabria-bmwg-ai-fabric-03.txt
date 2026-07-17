@@ -21,6 +21,12 @@ written; "Discuss" marks a substantive design question for the
 authors rather than a defect; "Minor" should be fixed but is not
 blocking; nits are editorial.
 
+Document map: Section 1 summarizes the verdict; Section 2 describes
+how the review was produced; Section 3 gives set-level structural
+recommendations; Section 4 gives the six defect themes with their
+evidence; Sections 5-7 give per-document specifics; Section 8 lists
+items verified correct; Section 9 summarizes the recommendations.
+
 
 1. Summary
 
@@ -41,17 +47,210 @@ acceptance criteria show clear awareness of the constraint.
 
 That said, the review identified 25 major issues, 14 discussion
 points, and a long tail of minor/editorial items.  They cluster into
-six themes, summarized in Section 2; per-document specifics follow in
-Sections 3-6.  The two leading themes are also, I believe, the source
-of the ambiguity a reader feels working across the three documents:
-it is frequently unclear which document owns a given requirement, and
-the shared frameworks (KPI tiers, DUT definitions, topology naming)
-have drifted out of sync between the documents.
+six themes, presented with their evidence in Section 4.  More
+importantly, most of those themes turn out to be symptoms of two
+design-level root causes -- a blurred DUT/SUT boundary that the
+metrics keep reaching across, and the absence of a stated purpose /
+intended-use framing -- and Section 3 therefore leads with
+structural recommendations that address the root causes rather than
+patching symptoms one by one.
 
 
-2. General comments on the set
+2. About this review: how it was produced
 
-2.1 The division of normative labor between the documents is not
+This review was produced in two distinct phases, and the split is
+worth knowing when weighing the comments.
+
+Phase 1 was mechanical, fact-based discovery.  All three documents
+were read in full; seven independent review passes were then run
+(per-document technical review of each draft, cross-document
+consistency, IETF/BMWG process and conventions, recomputation of
+every formula and numeric example, and external fact-checking
+against the published UEC 1.0 materials, the IBTA/rdma-core opcode
+tables, the IANA port registry, MLPerf, and the datatracker).  These
+passes produced 242 raw findings, deduplicated to 133, and each
+substantive finding was adversarially re-verified against the draft
+text (with line references) and, where applicable, external
+authoritative sources, before being accepted.  No finding rests on
+impression alone; the per-finding evidence notes are preserved in
+findings-verified.json.  This phase deliberately made no
+architectural judgments.
+
+Phase 2 was synthesis.  The reviewer's high-level impressions from
+reading the set -- that the blur between the fabric and the
+components around it is the central technical difficulty, and that
+the absence of a stated purpose / intended-use framing is the
+central consumption difficulty -- were tested against the phase-1
+fact base.  They held up: the two impressions are upstream causes of
+roughly half of the 25 confirmed majors, which read individually as
+their symptoms.  The structural recommendations in Section 3 were
+then developed jointly from the verified findings and that
+architectural view, and the review was reshaped to lead with them:
+architecture first (Section 3), thematic evidence next (Section 4),
+per-document specifics after (Sections 5-7).
+
+
+3. Structural recommendations
+
+These are set-level, design-shape recommendations.  They are listed
+before the defect themes because adopting them would resolve or
+reframe a large fraction (by our count, 10-12) of the 25 major
+findings rather than patching them one by one.  All of them are
+meant to be applied *within* the existing three documents: the set's
+current worst failure mode is drift between documents, and every
+additional document is an additional drift surface, so modularity
+here means sections, tiers, and appendices -- not more drafts.
+
+3.1 State the intended use case(s) first, and tag every test
+
+The set never says what the benchmarks are *for*, and at least three
+distinct use cases are plausibly served, with different and partly
+conflicting requirements:
+
+  (a) Comparing fabrics / competing network-gear vendors (the
+      classic BMWG bake-off).  Requires a fixed workload and a
+      fixed topology blueprint with only the DUT varying; favors
+      the tester-driven fabric-boundary tests; is where the
+      reproducibility gaps (undefined "fabric capacity", unpinned
+      models -- F17, F22) bite hardest; and demands the topology
+      normalization that TRAINING 3.1 acknowledges ("not directly
+      comparable without normalization") but never defines.
+
+  (b) Validated-design / installation verification: an operator
+      verifies that a built instance of a known-good blueprint is
+      correctly installed.  The comparison is instance-vs-
+      reference, not vendor-vs-vendor.  Notably, the charter-
+      awkward threshold content (the inference FHI "Threshold"
+      column, F13) is exactly what this use case wants -- named as
+      a "deployment verification profile", the thresholds can live
+      honestly in an appendix instead of leaking into the
+      methodology body.
+
+  (c) Operator capacity planning and tuning: tests like xPyD-ratio
+      optimization (INFERENCE 6.2) and autoscaling response (12.2)
+      are engineering-exploration procedures, not DUT benchmarks
+      (F37); tagged as such, they stop weakening the documents'
+      claim to be fabric benchmarks.
+
+An explicit Applicability / Intended Use section (per methodology
+document, or once in TERMINOLOGY), plus a one-line use-case tag on
+every test, would sort the entire catalog.  It would also make the
+WG-adoption conversation concrete, since "is this BMWG work?" has a
+different answer per use case.
+
+3.2 Adopt an explicit two-plane measurement architecture
+
+The recurring boundary contradictions (F14, F15, F90, F16, F96,
+F18, F25) all stem from wanting NIC-to-NIC comparability *and*
+application-level relevance from the same measurements.  The
+resolution is to make the two planes first-class:
+
+  - Fabric-boundary plane: metrics measured at the NIC Ethernet
+    ports via hardware timestamps (PTP-synchronized NIC clocks) or
+    boundary capture/taps.  DUT-comparable across vendors.
+
+  - SUT plane: application-level KPIs (TTFT, ITL, TPS, JCT) with
+    full stack disclosure, comparable only between identical SUT
+    blueprints.
+
+The bridge between the planes is correlation, not subtraction:
+report the SUT KPI alongside the boundary-measured fabric component
+and the residual (host + intra-node), rather than attempting to
+excise intra-node time from an application-level completion.
+Subtraction should be permitted only via a declared back-to-back
+(NIC-to-NIC cable) calibration baseline in the RFC 2544/8238
+tradition, with the explicit caveat that the decomposition is
+load-dependent: with GPUDirect, the intra-node DMA pipelines with
+wire transmission, so its contribution is a small pipeline-fill
+latency while PCIe is uncontended and a dominant bottleneck when it
+is not.  A Stage-0 calibration test producing this baseline is
+currently missing from the set.  (The training document already
+mostly lives on the safe side of this line -- JCT is honestly a SUT
+metric judged against a roofline; the inference document tries to
+have both, and that is where the contradictions concentrate.)
+
+3.3 Stage the tests as a campaign with an explicit dependency graph
+
+The documents already contain an implicit test DAG (INFERENCE 5.1's
+throughput feeds 5.2's load levels; 11.1's SLO-bounded rate feeds
+13.1's soak and 12.1's scale sweep; TRAINING 11.1's validated scale
+feeds 12.1), but it is never drawn, so every reader reconstructs it
+by cross-referencing.  The inference document even has the right
+vocabulary (DUT-S / DUT-N / DUT-F / SUT-E) and uses it only as a
+labeling taxonomy.  Order each methodology as campaign stages:
+
+  Stage 0  Calibration   b2b NIC-to-NIC baseline, tester accuracy
+  Stage 1  Device        DUT-S / DUT-N: single switch, NIC stack
+  Stage 2  Fabric        DUT-F: KV transfer, EP dispatch, LB, CC
+  Stage 3  System        SUT-E: TTFT/ITL/TPS, SLO-bounded rate
+  Stage 4  Endurance     soak, leak detection
+
+with each stage consuming the previous stage's outputs.  This also
+implements 3.2 structurally: Stages 0-2 are boundary-plane and
+DUT-comparable; Stage 3 is SUT-scoped by construction; and the
+fabric-vs-residual decomposition becomes "correlate Stage 2 against
+Stage 3" instead of an ill-defined subtraction inside one test.
+
+3.4 Tier the test catalog
+
+25+ tests per document is a wall, and nothing distinguishes
+must-run from nice-to-have.  Define Tier 1 (core: the minimal suite
+a comparable report must include -- e.g. baseline throughput,
+latency, one collective or KV-transfer test, one congestion test),
+Tier 2 (full characterization), and Tier 3 (explicitly
+informational exploration: autoscaling, storage tiers,
+multi-tenant, xPyD tuning).  Precedent: RFC 2544's mandatory frame
+sizes, MLPerf's closed/open divisions, and the UEC's own AI Base /
+AI Full / HPC profiles, which the drafts already cite.
+
+3.5 Concentrate normative weight in one conformance-and-reporting
+    clause per document
+
+This is the structural fix for the requirement-level ambiguity
+(F11, F26): keep procedures descriptive, and add a single clause
+per document stating what a conformant benchmark report contains --
+results of all Tier-1 tests, executed per the referenced sections,
+with the parameter sets of the parameter registry (3.6), reported
+per a report-template appendix.  All the scattered "MUST be
+documented" fragments, including those currently inside terminology
+definitions, collapse into it, and conformance of a report becomes
+mechanically checkable against one list.
+
+3.6 Define a named parameter registry
+
+Message-size ladders, incast ratios, QP counts, and trial counts
+are re-specified per test, inconsistently (F85, F99).  Define them
+once, with names (MSG-LADDER-KV, INCAST-SWEEP, EP-SWEEP, ...), and
+reference by name.  RFC 2544's fixed frame-size list is the reason
+decades of throughput graphs are comparable; this is the same move.
+
+3.7 Separate the durable core from technology snapshots
+
+The measurement framework (boundaries, KPIs, procedures) is
+durable; the UET wire details, DeepEP dispatch modes, MLPerf
+workload names, and "typical" ops/byte figures will be stale within
+a couple of years (F28, F86, F106).  Move volatile,
+technology-specific material into clearly labeled per-technology
+annexes within each document, in the spirit of IPPM's durable
+framework (RFC 2330) plus per-metric documents and registry.
+
+3.8 Add an interpretation stage and a reader roadmap
+
+The three-tier KPI taxonomy already implies a diagnostic workflow
+("Secondary KPIs enable root-cause analysis of Primary KPI
+deviations") but never delivers it.  A short diagnosis section --
+e.g. TTFT P99 degraded -> check T_transfer fraction -> if high,
+check ECN ratio / buffer occupancy -> if high, check MMR / incast
+-- would turn the taxonomy into the thing operators actually use,
+and is the key feature for use case (b) of 3.1.  Separately, a
+short reader roadmap by persona (switch vendor / operator verifying
+an installation / test-equipment builder) costs a page and fixes
+first-contact orientation.
+
+
+4. General comments on the set (defect themes and evidence)
+
+4.1 The division of normative labor between the documents is not
     held [F11, F26, F100, F51]
 
 The set's stated contract is: TERMINOLOGY defines terms, which the
@@ -96,10 +295,9 @@ definitions and metric invariants (algo_factor, units, qualification
 rules) in TERMINOLOGY; put MUST/SHOULD-form generator capabilities,
 procedures, parameters, and reporting requirements in the
 methodology documents (as RFC 2544/8239/9004 do); declare every
-bench-local term.  This is the single highest-leverage fix for the
-set.
+bench-local term.  Structurally, see 3.5.
 
-2.2 The shared frameworks have drifted apart [F23, F24, F25, F49,
+4.2 The shared frameworks have drifted apart [F23, F24, F25, F49,
     F103, F50, F63]
 
   - KPI tiers conflict three ways.  TERMINOLOGY says PFC event rate,
@@ -144,7 +342,7 @@ set.
   - All companion references are pinned to the superseded -02
     versions.  [F63]
 
-2.3 Acceptance-criteria-shaped content, despite the disclaimers
+4.3 Acceptance-criteria-shaped content, despite the disclaimers
     [F12, F13, F32, F38, F104]
 
 The charter disclaimers are diligent, but graded and threshold
@@ -172,7 +370,11 @@ content contradicts them in the body text:
   - Both Appendix B documents, titled "(Non-Normative)", contain a
     BCP 14 "MUST NOT".  [F104]
 
-2.4 The UET material needs an alignment pass against the published
+Note that under the use-case framing of 3.1, much of this content is
+not wrong so much as mis-homed: thresholds belong to a deployment-
+verification profile, not to a vendor-comparison methodology.
+
+4.4 The UET material needs an alignment pass against the published
     UEC 1.0 specification [F03, F07, F08, F09, F30, F33, F40-F43,
     F41]
 
@@ -231,7 +433,7 @@ Externally verified against UEC materials:
     that a normative dependency on a consortium specification is
     acceptable here.  [F33]
 
-2.5 Reproducibility gaps in the procedures [F16, F17, F21, F22,
+4.5 Reproducibility gaps in the procedures [F16, F17, F21, F22,
     F68, F69, F71-F74, F82, F83, F98, F99]
 
 Two labs following the documents as written will produce
@@ -243,8 +445,9 @@ a model configuration [F22]; the workload emulator is only required
 to timestamp to 1 ms while reporting microsecond quantities [F16];
 and the training document never mentions MTU [F68] and hard-codes
 DSCP/PCP without requiring the QoS mapping to be reported [F69].
+Structurally, see 3.5 and 3.6.
 
-2.6 Attribution [F52-F55, F106, F28]
+4.6 Attribution [F52-F55, F106, F28]
 
 Well-known published concepts are defined without citing their
 origins: ZeRO, PagedAttention, continuous batching, Expert Choice
@@ -261,7 +464,7 @@ definitional facts; they should be marked illustrative and sourced,
 or dropped.  [F28]
 
 
-3. draft-calabria-bmwg-ai-fabric-terminology-03
+5. draft-calabria-bmwg-ai-fabric-terminology-03
 
 Major:
 
@@ -282,7 +485,7 @@ Major:
       definition, or divide by twice the bisection bandwidth.
 
   T3. [F03] Zero Packet Loss as "the target operating condition" for
-      UET -- see 2.4 above.
+      UET -- see 4.4 above.
 
   T4. [F06] "Requires lossless fabric operation (PFC or equivalent)
       for correctness" (RoCEv2 entry) is technically wrong: RC
@@ -291,12 +494,12 @@ Major:
       requirement (cf. Resilient RoCE, IRN), and companion tests
       themselves run RoCEv2 under loss.  Reword.
 
-  T5. [F07] Entropy Value carriage misdescribed -- see 2.4 above.
+  T5. [F07] Entropy Value carriage misdescribed -- see 4.4 above.
 
 Discuss:
 
   T6. [F26] Normative reporting requirements and methodology
-      parameters embedded in definitions -- see 2.1 above.
+      parameters embedded in definitions -- see 4.1 above.
 
   T7. [F27] The DP Attention definition ("the KV cache is
       partitioned across data-parallel ranks; each rank holds
@@ -306,7 +509,7 @@ Discuss:
       its own requests) with sequence/context parallelism (which
       shards one request's KV).  Clarify which mechanism is meant.
 
-  T8. [F28] Definition-embedded numeric claims -- see 2.6 above.
+  T8. [F28] Definition-embedded numeric claims -- see 4.6 above.
 
 Minor:
 
@@ -335,7 +538,7 @@ Minor:
     pass" (once per step) and bucketed practice.
   - [F49] Primary-KPI membership internally inconsistent (Table 13
     vs Table 14 vs Appendix A; BusBW in two tiers at once).
-  - [F52] "KVCXL" -- see 2.6; rename and cite, or drop; it also sits
+  - [F52] "KVCXL" -- see 4.6; rename and cite, or drop; it also sits
     in the UET section although transport-agnostic.
   - [F53] GIN is presented as a UET/UEC-1.0 concept; GPU-initiated
     networking predates UEC (NVSHMEM/IBGDA on IB/RoCE).
@@ -372,17 +575,17 @@ superscripts, x/multiplication signs, dashes, micro signs) with
 three different multiplication notations across the set [F111].
 
 
-4. draft-calabria-bmwg-ai-fabric-training-bench-03
+6. draft-calabria-bmwg-ai-fabric-training-bench-03
 
 Major:
 
   R1. [F08] Appendix E UET frame format contradicts UEC 1.0 -- see
-      2.4.  Rebuild Tables 17/18 from the spec, or replace the
+      4.4.  Rebuild Tables 17/18 from the spec, or replace the
       byte-accurate table with an explicitly schematic figure
       deferring layouts to [UEC-1.0].
 
   R2. [F09] Section 6.6 "group keying (transport-layer reduction)"
-      -- see 2.4.  Delete the gloss and the transfer-volume claim;
+      -- see 4.4.  Delete the gloss and the transfer-volume claim;
       if security overhead is meant, rename the field "TSS/group-key
       encryption state (active/inactive)".
 
@@ -403,7 +606,7 @@ Major:
       interpretation text; align the TERMINOLOGY definition.
 
   R5. [F12] Acceptance-grading in the body (10.1 NOTE, Appendix B,
-      Section 13 CV criterion) -- see 2.3.
+      Section 13 CV criterion) -- see 4.3.
 
 Discuss:
 
@@ -411,7 +614,7 @@ Discuss:
       entire decision-relevant JCT Ratio range (1.00-1.15); the
       discrepancy formula, baseline, and requirement level are
       unspecified.
-  R7. [F30] UET congestion-control mode -- see 2.4.
+  R7. [F30] UET congestion-control mode -- see 4.4.
   R8. [F31] The 1.3 Table 1 [LLM-BENCH] row embeds "MAY be used
       together but MUST NOT be combined ... without explicit section
       demarcation" and pivots mid-row to [INFERENCE-BENCH]; neither
@@ -419,7 +622,7 @@ Discuss:
       base -- has no row at all.  Split the rows, retitle the
       section, and demote or relocate the requirement.
   R9. [F32] 11.3 "Verify vendor claims of zero-impact ... failover"
-      with a binary label -- see 2.3; reporting the failure-
+      with a binary label -- see 4.3; reporting the failure-
       iteration's percentile rank against the steady-state
       distribution would be charter-cleaner.
 
@@ -484,7 +687,7 @@ Minor:
     a slightly wrong title.
   - [F107] 6.7 benchmarks NIC transport properties while 1.2
     excludes NICs from the DUT (instance of the cross-document DUT
-    issue, 2.2).
+    issue, 4.2).
 
 Nits: Table 18 "Min Header Overhead ~74B" is the tagged pre-payload
 offset, not a minimum, and excludes the mandatory ICRC+FCS [F108];
@@ -505,14 +708,15 @@ draft-ietf-bmwg-evpntest-11, an expired draft with IESG state
 endpoints" [F133].
 
 
-5. draft-calabria-bmwg-ai-fabric-inference-bench-03
+7. draft-calabria-bmwg-ai-fabric-inference-bench-03
 
 Major:
 
   I1. [F13] The FHI "Threshold" column, made a required report
-      element -- see 2.3.  Rename to an informative "typical healthy
+      element -- see 4.3.  Rename to an informative "typical healthy
       range" with the 13.1-style disclaimer, or drop the numbers;
-      align with the training document.
+      align with the training document.  (Under 3.1, this content
+      belongs to a deployment-verification profile.)
 
   I2. [F14] TTFT_fabric / DUT-PD are internally contradictory:
       TTFT_fabric is "measured at the DUT-PD boundary" yet "excludes
@@ -523,7 +727,8 @@ Major:
       Boundary excludes.  Relabel DUT-PD as a SUT configuration or
       redefine it; anchor TTFT_fabric at DUT-F or define it as an
       explicit subtraction with the intra-node measurement method
-      specified.
+      specified.  (The systematic resolution is the two-plane
+      architecture of 3.2.)
 
   I3. [F15] ITL_fabric has no measurement procedure: it is mapped
       solely to Test 10.2, an SUT-E token-timestamp procedure that
@@ -541,7 +746,7 @@ Major:
   I5. [F17] "X% of fabric capacity" is undefined in five procedures
       (5.2, 7.4, 8.3, 10.2, 10.4), and the background traffic
       (sizes, endpoints, transport, priority, congestion control) is
-      unspecified -- see 2.5.
+      unspecified -- see 4.5.
 
   I6. [F18] Test 5.4's storage-tier paths (GPU HBM to CPU DRAM /
       NVMe) never state whether the peer is remote; local transfers
@@ -577,7 +782,7 @@ Major:
       request rates, and the SLO pair stated with results.
 
   I11. [F24] The four-tier KPI framework vs TERMINOLOGY's three-tier
-      claim -- see 2.2.
+      claim -- see 4.2.
 
 Discuss:
 
@@ -597,10 +802,11 @@ Discuss:
       capacity factor per mode) is never specified.
   I15. [F37] 12.2's autoscaling components (b)/(c) measure
       orchestration and serving-software behavior, not the DUT; the
-      simulated autoscaler is unspecified.
+      simulated autoscaler is unspecified.  (Under 3.1, this is a
+      use-case (c) exploration procedure.)
   I16. [F38] 12.1 scale limit: up to 8,192 GPUs with no emulation
       guidance, and a 10% degradation rule functioning as an
-      undisclaimed acceptance criterion -- see 2.3.
+      undisclaimed acceptance criterion -- see 4.3.
   I17. [F39] Appendix B's TTFT_fabric < 300 ms is 60% of the < 500
       ms TTFT budget, contradicting "within a fraction of the target
       TTFT SLO" and the prefill-dominance statements.  Justify or
@@ -669,7 +875,7 @@ the set [F129]; PUT/GET vs WRITE/READ verb naming (state PUT = RDMA
 WRITE once, or unify) [F132].
 
 
-6. Verified-correct items (no action needed)
+8. Verified-correct items (no action needed)
 
 For balance, items this review specifically re-verified and found
 correct: all S_KV worked values (Table 9 CFG-A..D at 4K/32K/128K
@@ -685,7 +891,28 @@ tag-at-60s convention as applied in TRAINING 5.2; and the Jain
 fairness index citation (DEC TR-301, 1984).
 
 
-7. Summary of top recommendations
+9. Summary of recommendations
+
+Architectural (highest leverage; from Section 3):
+
+  A1. Add an Applicability / Intended Use section and tag every
+      test by use case (vendor comparison / deployment verification
+      / capacity exploration).  [3.1; reframes F13, F37, F38]
+  A2. Adopt the two-plane measurement architecture (fabric-boundary
+      vs SUT), add a Stage-0 back-to-back calibration test, and
+      allow decomposition only by boundary measurement or declared
+      calibration -- never bare subtraction.  [3.2; resolves F14,
+      F15, F90, F16 by construction]
+  A3. Reorganize each methodology as a staged campaign with an
+      explicit dependency graph, a tiered test catalog, a single
+      conformance-and-reporting clause, and a named parameter
+      registry.  [3.3-3.6; structurally resolves F11, F26, F85,
+      F99]
+  A4. Move volatile technology snapshots into per-technology
+      annexes; add a diagnosis section and a reader roadmap.
+      [3.7-3.8]
+
+Specific fixes (the top ten from the finding catalog):
 
   1. Fix the normative-language model in both methodology documents
      and move reporting requirements out of terminology definitions

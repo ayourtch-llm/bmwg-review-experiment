@@ -14,6 +14,16 @@ datatracker). 242 raw findings were deduplicated to 133, and every substantive f
 was then adversarially re-verified against the draft text (with line references) before
 inclusion. Finding IDs (F01–F133) are stable for discussion.
 
+**Provenance.** This catalog is the *phase-1* output of a two-phase review: mechanical,
+fact-based discovery and adversarial verification, deliberately free of architectural
+judgment. A *phase-2* synthesis pass (recorded in
+`ietf-review-calabria-bmwg-ai-fabric-03.txt`, Sections 2–3) combined this fact base with
+the reviewer's high-level architectural assessment — that the blurred DUT/SUT boundary
+is the central technical difficulty and the missing purpose/intended-use framing the
+central consumption difficulty — and developed set-level structural recommendations from
+the two together. Those two observations turned out to be upstream causes of roughly
+half of the majors below, which read individually as their symptoms.
+
 Severity legend: **MAJOR** = technically wrong, internally contradictory, or blocking;
 **DISCUSS** = substantive design question for the authors; **minor** = should fix;
 **nit** = editorial.
@@ -96,6 +106,39 @@ failure-injection methods unspecified (F73, F82, F83).
 continuous batching, Expert Choice routing, DCQCN, the DeepEP dispatch modes, xPyD) are
 defined without citing their origins, and "KVCXL" appears to be coined by the draft while
 colliding with the CXL acronym used in the same documents (F52–F55, F106).
+
+### Structural recommendations (phase-2 synthesis)
+
+Full text in `ietf-review-calabria-bmwg-ai-fabric-03.txt` Section 3; condensed:
+
+1. **State the intended use case(s) first, and tag every test.** Three candidate use
+   cases with partly conflicting requirements: (a) vendor-comparison bake-off (needs
+   fixed workload + topology blueprint; where F17/F22 bite), (b) validated-design /
+   installation verification (where the charter-awkward thresholds of F13 actually
+   belong, as a "deployment verification profile"), (c) operator capacity exploration
+   (where F37/F38-style tests belong, explicitly informational).
+2. **Two-plane measurement architecture.** Fabric-boundary metrics (hardware-timestamped
+   at NIC ports, DUT-comparable) vs SUT-level KPIs (full-stack-disclosed, blueprint-
+   comparable only); the bridge is correlation, not subtraction — subtraction only via a
+   declared back-to-back calibration baseline, with the caveat that GPUDirect pipelining
+   makes the intra-node contribution load-dependent. Resolves the F14/F15/F90/F16
+   cluster by construction. A Stage-0 calibration test is currently missing.
+3. **Stage each methodology as a campaign** (calibrate → device → fabric → system →
+   endurance) with an explicit test-dependency graph, reusing the existing
+   DUT-S/N/F/SUT-E taxonomy as workflow stages rather than labels.
+4. **Tier the catalog** (core / full / informational-exploration), per RFC 2544
+   mandatory-sizes, MLPerf divisions, and UEC-profile precedent.
+5. **One conformance-and-reporting clause per document** concentrating all normative
+   weight (structural fix for F11/F26), plus a report-template checklist.
+6. **Named parameter registry** (message-size ladders, incast sweeps, trial counts)
+   fixing F85/F99-style drift.
+7. **Volatility separation**: durable measurement core vs per-technology annexes (UET
+   wire details, DeepEP modes, MLPerf names, ops/byte figures — F28/F86/F106).
+8. **Diagnosis section and reader roadmap** (Primary deviation → Secondary → FHI
+   decision path; personas → reading paths).
+
+All within the existing three documents — the set's worst failure mode is inter-document
+drift, so modularity means sections/tiers/appendices, not more drafts.
 
 ### Top asks (if the authors do only ten things)
 
