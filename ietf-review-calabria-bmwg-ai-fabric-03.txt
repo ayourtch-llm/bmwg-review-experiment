@@ -1,0 +1,714 @@
+Review of the BMWG AI Fabric Benchmarking draft set (-03):
+
+  draft-calabria-bmwg-ai-fabric-terminology-03
+  draft-calabria-bmwg-ai-fabric-training-bench-03
+  draft-calabria-bmwg-ai-fabric-inference-bench-03
+
+Reviewer: Andrew Yourtchenko
+Review date: 2026-07-17
+
+This review covers the three companion documents together, since they
+are designed to be read together and several of the most important
+comments are about how the set fits together.  Finding identifiers
+[F01]..[F133] refer to the detailed finding catalog kept alongside
+this review (review-ai-fabric-drafts-03.md / findings-verified.json);
+they are included so individual points can be discussed by number,
+and can be ignored when reading.
+
+Severity vocabulary used below: "Major" means technically wrong,
+internally contradictory, or a blocker for use of the methodology as
+written; "Discuss" marks a substantive design question for the
+authors rather than a defect; "Minor" should be fixed but is not
+blocking; nits are editorial.
+
+
+1. Summary
+
+This is a genuinely useful and unusually well-developed set for -03
+individual submissions, and in my opinion it is worth progressing.
+The three-document architecture (one terminology base and two
+workload-specific methodology documents) is the right shape.  The
+BusBW treatment -- a fixed per-collective algo_factor making the
+metric algorithm-invariant, with the runtime algorithm verified via
+library tracing and reported -- is careful and better than much of
+the informal industry practice it codifies.  The inference document
+covers KV-cache transfer and MoE expert-parallelism traffic that no
+existing BMWG document addresses, and captures current practice well.
+Nearly all worked numeric examples recompute correctly (I verified
+the S_KV tables, the T_dispatch matrix, the BusBW example, and the
+MoE appendix aggregates), and the BMWG-charter disclaimers about
+acceptance criteria show clear awareness of the constraint.
+
+That said, the review identified 25 major issues, 14 discussion
+points, and a long tail of minor/editorial items.  They cluster into
+six themes, summarized in Section 2; per-document specifics follow in
+Sections 3-6.  The two leading themes are also, I believe, the source
+of the ambiguity a reader feels working across the three documents:
+it is frequently unclear which document owns a given requirement, and
+the shared frameworks (KPI tiers, DUT definitions, topology naming)
+have drifted out of sync between the documents.
+
+
+2. General comments on the set
+
+2.1 The division of normative labor between the documents is not
+    held [F11, F26, F100, F51]
+
+The set's stated contract is: TERMINOLOGY defines terms, which the
+methodology documents use normatively; the methodology documents
+define procedures.  In practice:
+
+  - The terminology document levies reporting requirements and fixes
+    methodology parameters inside definitions: JFI "SHOULD be
+    reported alongside throughput measurements"; BusBW "Reports MUST
+    state: collective type, algo_factor value..."; CCL and NIC "MUST
+    be documented"; Trial Duration fixes 60 s / 300 s minimums;
+    Warmup Period fixes 10 s; Binary Search fixes 0.1% resolution in
+    10 iterations.  RFC 1242/8238 largely avoid imperatives inside
+    definitions.  [F26]
+
+  - Both methodology documents import BCP 14 and then express nearly
+    every procedural and reporting obligation in descriptive prose:
+    "Each test runs for at least 60 seconds", "The test is repeated a
+    minimum of 20 times", "The platform used is identified in all
+    test reports".  Whether these are requirements of a conformant
+    report is undecidable.  Where emphasis was wanted, the documents
+    fall back on non-BCP14 devices: lowercase "is required", "is
+    mandatory", "Required for inference clusters exceeding 2,048
+    accelerators", all-caps "OUT OF SCOPE", "does NOT address", and a
+    reporting table marked "Yes (required)" with no normative text
+    behind it.  [F11]
+
+  - Terms leak in both directions.  The methodology documents use
+    many KPI names that are neither defined in TERMINOLOGY nor
+    declared as bench-specific extensions (inference: Fabric_FCT,
+    Request_Rate, KV_xfer_latency/bandwidth, EP_alltoall_latency/
+    bandwidth, Buffer_utilization, TPS_input/output/per_GPU,
+    E2E_latency, JFI_decode, Prefix_cache_hit_rate; training:
+    Roofline_seq, Overlap_Fraction, JCT Interference Factor, RoCEv2
+    "UC").  [F100]  Conversely, TERMINOLOGY Section 9 claims all its
+    inference terms "are used normatively" in the inference draft,
+    but Expert Choice Routing, Speculative Decoding, and
+    PagedAttention are not used there at all.  [F51]
+
+Recommendation: decide the contract explicitly and enforce it.  Keep
+definitions and metric invariants (algo_factor, units, qualification
+rules) in TERMINOLOGY; put MUST/SHOULD-form generator capabilities,
+procedures, parameters, and reporting requirements in the
+methodology documents (as RFC 2544/8239/9004 do); declare every
+bench-local term.  This is the single highest-leverage fix for the
+set.
+
+2.2 The shared frameworks have drifted apart [F23, F24, F25, F49,
+    F103, F50, F63]
+
+  - KPI tiers conflict three ways.  TERMINOLOGY says PFC event rate,
+    ECN marking ratio, packet loss rate, P99 buffer occupancy, and
+    retransmission rate are Fabric Health Indicators.  TRAINING
+    classifies ECN Marking Ratio, PFC Pause Count/Duration, RDMA
+    Retransmission Rate, and Queue Depth as Secondary KPIs, and
+    Packet Drop Rate and Tail Latency as Primary; its FHI table
+    contains an entirely different set (switch CPU/memory, FIB
+    convergence, link flaps, CRC, power).  INFERENCE abandons the
+    three-tier taxonomy altogether for four tiers, and the word
+    "Secondary" does not appear in it -- while TERMINOLOGY Section 10
+    explicitly says the three-tier taxonomy is "used across both
+    companion methodology documents".  TERMINOLOGY is also internally
+    inconsistent (Table 13 says inference Primary KPIs are "TTFT and
+    ITL"; Table 14 adds TPS; BusBW appears as both Primary and
+    Secondary).  [F23, F24, F49]
+
+  - The three documents give three different answers to whether the
+    NIC is inside the DUT: TRAINING 1.2 says no ("the network fabric
+    itself..., not individual accelerators or host NICs"); INFERENCE
+    defines DUT-N, the NIC RDMA transport stack, as an explicit DUT
+    configuration; TERMINOLOGY says the DUT may comprise "leaf
+    switches, spine switches, NICs, or the complete fabric assembly".
+    TRAINING then benchmarks NIC transport properties anyway (6.7:
+    PDC establishment rate, max sustained PDC/QP count).  I suggest
+    adopting the inference document's DUT-S/DUT-F/DUT-N taxonomy
+    set-wide, or explicitly reclassifying the NIC-scoped tests.
+    [F25, F107]
+
+  - "Topology C" names two different topologies: Rail-Optimized in
+    TRAINING, Disaggregated Prefill/Decode Placement in INFERENCE --
+    right after INFERENCE says the training reference topologies
+    "remain applicable".  [F103]
+
+  - TERMINOLOGY's Appendix A cross-reference table does not match
+    the actual -03 companions (PagedAttention listed as used by the
+    inference bench but absent from it; T_dispatch and S_KV used six
+    times each in the inference draft but missing from its row; TP
+    used in inference but missing).  [F50]
+
+  - All companion references are pinned to the superseded -02
+    versions.  [F63]
+
+2.3 Acceptance-criteria-shaped content, despite the disclaimers
+    [F12, F13, F32, F38, F104]
+
+The charter disclaimers are diligent, but graded and threshold
+content contradicts them in the body text:
+
+  - INFERENCE Table 6 gives every Fabric Health Indicator a literal
+    numeric "Threshold" (CPU < 30%, Memory < 70%, FEC < 1e-12, CRC
+    errors = 0, 0 routing flaps, 100% QP active, PCIe BW > 90%), and
+    Table 10 then makes that table a required report element.  The
+    training document's FHI table, correctly, has no thresholds.
+    [F13]
+
+  - TRAINING 10.1 embeds "JCT Ratio <= 1.05 indicates excellent
+    fabric performance; values between 1.05 and 1.15 are acceptable;
+    above 1.15 indicates significant fabric-induced overhead" in the
+    methodology body (repeated in Appendix B, which adds "0 ppm
+    (lossless)"), and Section 13 makes CV < 5% a "test validity"
+    recommendation.  [F12]
+
+  - INFERENCE 12.1 defines the reported scale limit via an
+    unexplained "any KPI degrades by more than 10%" rule; TRAINING
+    11.3 adjudicates "vendor claims" with a binary zero-impact
+    label.  [F38, F32]
+
+  - Both Appendix B documents, titled "(Non-Normative)", contain a
+    BCP 14 "MUST NOT".  [F104]
+
+2.4 The UET material needs an alignment pass against the published
+    UEC 1.0 specification [F03, F07, F08, F09, F30, F33, F40-F43,
+    F41]
+
+Externally verified against UEC materials:
+
+  - The Entropy Value is carried in the UDP source port (or the
+    equivalent position in IP-only mode), not in "a per-packet field
+    in the UET header ... independent of the IP 5-tuple" as
+    TERMINOLOGY defines it.  Test equipment built from this
+    definition would vary the wrong bytes.  [F07]
+
+  - TRAINING Appendix E's byte-accurate UET frame format does not
+    match UEC 1.0 Section 4, which its own item E.1(5) says
+    implementations MUST follow: it invents a fixed 16-byte "UET
+    Common Header", stacks SES before PDS (the wire order is
+    PDS-then-SES, with PSN/PDC identifiers in the PDS header), and
+    simultaneously claims entropy in the UDP source port (Table 17)
+    and in an explicit non-RoCEv2-style header field (Table 18).
+    [F08]
+
+  - TRAINING 6.6 requires reporting "UET group keying state
+    (transport-layer reduction support per UEC Spec 1.0)".  In UEC
+    1.0, group keying is a Transport Security Sublayer key-management
+    mechanism with no effect on transfer volume, and in-network /
+    transport-layer collective reduction is not part of the 1.0
+    release; the required result field is unimplementable as
+    written.  [F09]
+
+  - TERMINOLOGY's "zero packet loss is the target operating
+    condition" for UET contradicts UET's designed-for-lossy
+    operation (RUD retransmission across sprayed paths; packet
+    trimming deliberately truncating packets), and conflates
+    wire-level with application-visible loss -- TRAINING 6.4 itself
+    asks whether UET achieves "zero application-visible loss without
+    PFC" with PFC disabled.  Restrict the zero-loss criterion to
+    lossless RoCEv2 and define UET loss treatment separately.  [F03]
+
+  - "Dual-sided (sender + receiver) congestion control" (TRAINING
+    6.4) is a configuration choice among UEC CMS algorithms, not an
+    intrinsic property; the active CC algorithm is never required in
+    reports, and "receiver credit utilization" is unmeasurable when
+    receiver-credit CC is not in use.  [F30]
+
+  - Packet Trimming is a network-layer (switch) feature in UEC 1.0,
+    not a link-layer one as both documents categorize it.  [F43]
+
+  - IANA assigned UDP port 4793 to Ultra Ethernet Transport on
+    2025-06-16; the four "registration pending" statements are
+    outdated.  [F41]
+
+  - The [UEC-1.0] normative reference miscites the document (the
+    published title is "Ultra Ethernet Specification v1.0", June 11,
+    2025, errata v1.0.2 January 2026) and points at a bare homepage,
+    while TRAINING normatively invokes "MUST follow [UEC-1.0]
+    Section 4" against it.  The WG should also consciously confirm
+    that a normative dependency on a consortium specification is
+    acceptable here.  [F33]
+
+2.5 Reproducibility gaps in the procedures [F16, F17, F21, F22,
+    F68, F69, F71-F74, F82, F83, F98, F99]
+
+Two labs following the documents as written will produce
+non-comparable results in a number of places; specifics are in the
+per-document sections.  The highlights: "X% of fabric capacity" is
+used by five inference tests without defining fabric capacity or the
+background traffic at all [F17]; the inference SUT-E tests never pin
+a model configuration [F22]; the workload emulator is only required
+to timestamp to 1 ms while reporting microsecond quantities [F16];
+and the training document never mentions MTU [F68] and hard-codes
+DSCP/PCP without requiring the QoS mapping to be reported [F69].
+
+2.6 Attribution [F52-F55, F106, F28]
+
+Well-known published concepts are defined without citing their
+origins: ZeRO, PagedAttention, continuous batching, Expert Choice
+routing, speculative decoding, DCQCN, the DeepEP dispatch modes, and
+the xPyD notation.  "KVCXL" appears to be coined by the draft -- no
+such public library or acronym exists (the artifacts in this role
+are NVIDIA NIXL, Mooncake TransferEngine, LMCache) -- and the coined
+acronym embeds and collides with CXL (Compute Express Link), which
+the same documents use.  Definition-embedded numeric claims (prefill
+200-400 ops/byte, decode 60-80 ops/byte and 20-40% utilization,
+flowlet gaps of 500 ns - 2 us, GIN saving "several microseconds")
+are model/batch/hardware-dependent empirical figures presented as
+definitional facts; they should be marked illustrative and sourced,
+or dropped.  [F28]
+
+
+3. draft-calabria-bmwg-ai-fabric-terminology-03
+
+Major:
+
+  T1. [F01] The "AI Fabric" definition mandates "a non-blocking Clos
+      (fat-tree) topology running RoCEv2 or UET".  The document's own
+      Clos entry allows oversubscribed connectivity and its
+      Oversubscription Ratio entry says 2:1/4:1 "may be acceptable
+      for inference fabrics" -- such a fabric would fail the
+      definition.  Define AI Fabric by function; make topology,
+      transport, and front-end/storage separation descriptive.
+
+  T2. [F02] The Oversubscription Ratio and Bisection Bandwidth
+      definitions are mutually inconsistent: per the bisection entry
+      (bisection = half the edge bandwidth for non-blocking
+      fabrics), a non-blocking fabric computes to edge/bisection =
+      2:1, while the oversubscription entry says "1:1 is
+      non-blocking".  Use the conventional leaf downlink:uplink
+      definition, or divide by twice the bisection bandwidth.
+
+  T3. [F03] Zero Packet Loss as "the target operating condition" for
+      UET -- see 2.4 above.
+
+  T4. [F06] "Requires lossless fabric operation (PFC or equivalent)
+      for correctness" (RoCEv2 entry) is technically wrong: RC
+      recovers loss via PSN-based go-back-N retransmission;
+      losslessness is a performance necessity, not a correctness
+      requirement (cf. Resilient RoCE, IRN), and companion tests
+      themselves run RoCEv2 under loss.  Reword.
+
+  T5. [F07] Entropy Value carriage misdescribed -- see 2.4 above.
+
+Discuss:
+
+  T6. [F26] Normative reporting requirements and methodology
+      parameters embedded in definitions -- see 2.1 above.
+
+  T7. [F27] The DP Attention definition ("the KV cache is
+      partitioned across data-parallel ranks; each rank holds
+      1/DP_SIZE of the KV cache; AllToAll exchanges attention
+      outputs") appears to conflate DP attention as deployed (each
+      rank serves distinct requests and holds the full KV cache for
+      its own requests) with sequence/context parallelism (which
+      shards one request's KV).  Clarify which mechanism is meant.
+
+  T8. [F28] Definition-embedded numeric claims -- see 2.6 above.
+
+Minor:
+
+  - [F40] "UET is connectionless" / "PDCs are connectionless (no
+    setup handshake)" overstates: PDCs are ephemeral connections
+    established in-band (setup piggybacked on the first data
+    packet).  Say "no separate setup handshake round-trip".
+  - [F42] Table 6 gives UET ROD "Full per-QP state" -- UET has PDCs,
+    not QPs, per the document's own definitions.
+  - [F44] algo_factor "derived from the ideal ring algorithm" is
+    untrue for AllToAll ((n-1)/n is simply the non-local data
+    fraction; the convention matches nccl-tests).
+  - [F45] MoE entry: AllToAll volume is proportional to k and token
+    count, not to E (the document's own T_dispatch formula contains
+    k, not E); "typically K=2 or K=4" conflicts with the companion
+    test matrix's M4 row (k=8).
+  - [F46] "Incast is a dominant congestion mechanism in AllReduce"
+    contradicts the document's own ring-AllReduce baseline (neighbor
+    exchange, no N:1 convergence); incast belongs to tree
+    reductions, AllGather fan-in, and AllToAll hotspots.
+  - [F47] TTFT "encompasses ... the initial decode step" vs Prefill
+    "generates ... the first output token": the two entries disagree
+    on where token 1 comes from.
+  - [F48] Gradient Synchronization "occurring once per training step
+    per layer" contradicts the same entry's "after the backward
+    pass" (once per step) and bucketed practice.
+  - [F49] Primary-KPI membership internally inconsistent (Table 13
+    vs Table 14 vs Appendix A; BusBW in two tiers at once).
+  - [F52] "KVCXL" -- see 2.6; rename and cite, or drop; it also sits
+    in the UET section although transport-agnostic.
+  - [F53] GIN is presented as a UET/UEC-1.0 concept; GPU-initiated
+    networking predates UEC (NVSHMEM/IBGDA on IB/RoCE).
+  - [F54, F55] Missing citations for externally coined terms; DeepEP
+    dispatch modes and xPyD unattributed; xPyD entry mixes "workers"
+    and "nodes".
+  - [F57] BCP 14 keywords decorated as *MUST* / *SHOULD* in ~9
+    places, plain elsewhere; Section 1.4 uses SHOULD for reading
+    order.
+  - [F58] Warmup Period is "mandatory" (lowercase) here, but no
+    procedure in either methodology document ever invokes a warmup.
+  - [F59] Acronym table: used-but-missing FRR, CXL, PCIe, ToR, GPU,
+    LLM, RC, BSP, SPMD, ZeRO; CMS/PDS/SES/TSS listed but never
+    defined; CNP absent.
+  - [F60] Binary Search bakes in 0.1%-in-10-iterations, which only
+    holds from an unstated 100% initial range.
+  - [F61] Roofline JCT uses a single message size for a job-level
+    quantity; "aggregate per-accelerator NIC line rate" needs
+    rephrasing (sum of that accelerator's NIC rates).
+  - [F62] Fabric_Goodput references KV_xfer_bandwidth and
+    EP_alltoall_bandwidth, which are defined nowhere in this
+    document (they exist only in the inference draft's Table 5).
+
+Nits: TPS defined as output tokens then split into an input-side
+variant [F112]; ring "2(N-1) steps" applies only to AllReduce
+[F113]; "any test in this document" in a document with no tests, and
+a missing full stop [F115]; LLR "retransmits the affected frame
+before it is dropped" is incoherent (replay-buffer mechanism)
+[F116]; "RT -- Router Tester" naming [F117]; rail-optimized
+"requires ECMP-aware collective placement" should be rail-/topology-
+aware placement [F118]; Table 15's keyword list omits NOT
+RECOMMENDED [F130]; extensive non-ASCII in formulas (Greek,
+superscripts, x/multiplication signs, dashes, micro signs) with
+three different multiplication notations across the set [F111].
+
+
+4. draft-calabria-bmwg-ai-fabric-training-bench-03
+
+Major:
+
+  R1. [F08] Appendix E UET frame format contradicts UEC 1.0 -- see
+      2.4.  Rebuild Tables 17/18 from the spec, or replace the
+      byte-accurate table with an explicitly schematic figure
+      deferring layouts to [UEC-1.0].
+
+  R2. [F09] Section 6.6 "group keying (transport-layer reduction)"
+      -- see 2.4.  Delete the gloss and the transfer-volume claim;
+      if security overhead is meant, rename the field "TSS/group-key
+      encryption state (active/inactive)".
+
+  R3. [F10] The Overlap_Fraction formula (Figure 5) is broken at
+      both ends: with ideal comm time > compute time (true for much
+      of Table 12) its maximum achievable value is C_total/Comm_time
+      << 1.0, and any overhead beyond the roofline drives it
+      negative -- precisely when the fabric misbehaves.  Redefine
+      against measured communication time, or document the actual
+      range and its interpretation.
+
+  R4. [F05] Roofline JCT / JCT Ratio: because 10.1 explicitly
+      permits overlapped execution, measured JCT can fall below the
+      strictly-sequential roofline, making JCT Ratio < 1.0 and
+      falsifying "values > 1.0 quantify fabric inefficiency".
+      Either enforce a barrier in the synthetic test, or define an
+      overlapped roofline (Iterations x max(C, comm)) and add
+      interpretation text; align the TERMINOLOGY definition.
+
+  R5. [F12] Acceptance-grading in the body (10.1 NOTE, Appendix B,
+      Section 13 CV criterion) -- see 2.3.
+
+Discuss:
+
+  R6. [F29] 3.3.3 cross-validation: the 10% tolerance exceeds the
+      entire decision-relevant JCT Ratio range (1.00-1.15); the
+      discrepancy formula, baseline, and requirement level are
+      unspecified.
+  R7. [F30] UET congestion-control mode -- see 2.4.
+  R8. [F31] The 1.3 Table 1 [LLM-BENCH] row embeds "MAY be used
+      together but MUST NOT be combined ... without explicit section
+      demarcation" and pivots mid-row to [INFERENCE-BENCH]; neither
+      is "Existing BMWG Work", and [TERMINOLOGY] -- the normative
+      base -- has no row at all.  Split the rows, retitle the
+      section, and demote or relocate the requirement.
+  R9. [F32] 11.3 "Verify vendor claims of zero-impact ... failover"
+      with a binary label -- see 2.3; reporting the failure-
+      iteration's percentile rank against the steady-state
+      distribution would be charter-cleaner.
+
+Minor:
+
+  - [F65] 11.1/12.1 require JCT Ratio for collective-only workloads
+    where the compute term C (hence Roofline_seq) is undefined.
+  - [F66] JFI range "0.0-1.0" (Table 6) contradicts "1/N to 1.0"
+    (Figure 3).
+  - [F67] Aggregate Throughput, Packet Drop Rate, Queue Depth, and
+    Power Consumption have no mapped test or measurement procedure;
+    Appendix A omits tests 8.4, 11.3, 12.2.
+  - [F68] MTU is never specified, configured, or reported, although
+    throughput, burst absorption, latency, and ECN thresholds all
+    depend on it.
+  - [F69] DSCP=26/PCP=3 hard-coded with no requirement that they
+    match the DUT's lossless class, nor that the DSCP-to-queue/PFC
+    mapping be reported.
+  - [F70] Generator requirements: 256 QPs never exercised (tests max
+    at 32); "64 B to 8 GB" messages exceed what a single RDMA
+    message can be (32-bit RETH DMA Length, ~4 GB ceiling; 1-2 GB
+    practical max_msg_sz) -- cap at 2 GB and compose larger
+    transfers from multiple messages.
+  - [F71] 5.1-5.3: host-pair count N unenumerated; burst message
+    sizes absent from the procedure; which of the 64 5.1 rates
+    feeds 5.2 is unstated.
+  - [F72] 6.1-6.4, 7.1, 7.3 lack message sizes, durations,
+    iteration counts, exact thresholds, and sampling methods.
+  - [F73] 7.4's PFC-deadlock "cyclic traffic patterns known to cause
+    PFC deadlocks" are never constructed or cited -- irreproducible.
+  - [F74] The 100 ns timestamp-accuracy floor is inconsistent with
+    one-way P99.9 and nanosecond-scale measurements; no clock-sync
+    method (e.g., PTP) is specified.
+  - [F75] 12.1 soak omits the defined offered-load fraction that
+    TERMINOLOGY's own Soak Test definition requires.
+  - [F76] Table 8 "PDC/QP Setup Time" is undefined for PDCs that
+    TERMINOLOGY says have no setup handshake.
+  - [F77] Advocacy phrasing biases the UET sections ("designed to
+    replace RoCEv2", "expected to achieve zero host-visible
+    reordering", "*Critical differentiator*"); a methodology should
+    state hypotheses neutrally.
+  - [F78] No warm-up/discard-iteration policy for RDMA and
+    collective benchmarks (first iterations include QP setup, memory
+    registration, CCL autotuning).
+  - [F79] 9.3 mischaracterizes the AllGather/AllReduce BusBW ratio
+    as "fabric overhead attributable to the reduce phase" --
+    reduction happens in the accelerators, not the fabric.
+  - [F80] "PFC Pause Event" counts every PAUSE frame, including
+    X-ON (quanta=0) resumes, roughly doubling event rates on
+    explicit-resume implementations.
+  - [F81] "BTH-aware hashing" (8.1) is never defined.
+  - [F82] 10.3 spine-link overlap percentages are neither defined
+    nor controllable; the 100% case is missing.
+  - [F83] 11.x: routing protocol never specified or reported;
+    failure-injection method, trial counts, and scale steps
+    undefined.
+  - [F86] 10.2 MLPerf examples (BERT, ResNet, GPT-3 175B) are all
+    retired from MLPerf Training; cite a versioned suite or say
+    "current closed-division workloads".
+  - [F102] Informative references malformed: [DCQCN-PAPER] lists one
+    of ten authors and no venue; [META-ROCE] one of ~14 authors and
+    a slightly wrong title.
+  - [F107] 6.7 benchmarks NIC transport properties while 1.2
+    excludes NICs from the DUT (instance of the cross-document DUT
+    issue, 2.2).
+
+Nits: Table 18 "Min Header Overhead ~74B" is the tagged pre-payload
+offset, not a minimum, and excludes the mandatory ICRC+FCS [F108];
+bracketed citation [UEC-1.0] in the Abstract (RFC 7322) [F110];
+"N-to-N incast at every fabric link" overstates balanced AllToAll
+[F114]; averaging percentiles across 20 runs is statistically
+improper and the P99.9 per-run sample count is unspecified [F119];
+"0 ppm resolution" is not a meaningful loss-measurement requirement
+[F120]; "AF31, Assured Forwarding class 31" misdescribes DSCP 26
+(class 3, drop precedence 1) [F121]; Figure 2's rail diagram is
+internally inconsistent (hosts/NICs vs rail-leaf downlinks vs span
+markers) [F122]; the Section 13 blanket "Results MUST be reported
+per the BusBW reporting format" over-applies a collective-specific
+format to all results [F123]; section-number citations into
+draft-ietf-bmwg-evpntest-11, an expired draft with IESG state
+"Dead" [F124]; test category "1A" breaks the numbering scheme
+[F131]; "targets up to 1 million endpoints" vs UEC's "millions of
+endpoints" [F133].
+
+
+5. draft-calabria-bmwg-ai-fabric-inference-bench-03
+
+Major:
+
+  I1. [F13] The FHI "Threshold" column, made a required report
+      element -- see 2.3.  Rename to an informative "typical healthy
+      range" with the 13.1-style disclaimer, or drop the numbers;
+      align with the training document.
+
+  I2. [F14] TTFT_fabric / DUT-PD are internally contradictory:
+      TTFT_fabric is "measured at the DUT-PD boundary" yet "excludes
+      intra-node contributions", and Table 3 calls it "DUT-PD
+      NIC-to-NIC" -- but DUT-PD is defined GPU-memory-to-GPU-memory
+      including the intra-node segments (NIC-to-NIC is DUT-F), which
+      1.2 declares out of scope and TERMINOLOGY's Fabric DUT
+      Boundary excludes.  Relabel DUT-PD as a SUT configuration or
+      redefine it; anchor TTFT_fabric at DUT-F or define it as an
+      explicit subtraction with the intra-node measurement method
+      specified.
+
+  I3. [F15] ITL_fabric has no measurement procedure: it is mapped
+      solely to Test 10.2, an SUT-E token-timestamp procedure that
+      never measures an EP dispatch round-trip at the fabric
+      boundary nor decomposes ITL.  Map it to the Section 7 tests
+      with a defined derivation, or add the decomposition to 10.2.
+
+  I4. [F16] Instrumentation: the workload emulator needs only <= 1
+      ms timestamps yet must report per-dispatch latencies in
+      microseconds, a < 200 us dispatch target, and 100 us burst
+      windows; the hardware generator has no accuracy requirement at
+      all.  Require microsecond-class (hardware/PTP) timestamps for
+      microsecond KPIs and state which metrics are RT-only.
+
+  I5. [F17] "X% of fabric capacity" is undefined in five procedures
+      (5.2, 7.4, 8.3, 10.2, 10.4), and the background traffic
+      (sizes, endpoints, transport, priority, congestion control) is
+      unspecified -- see 2.5.
+
+  I6. [F18] Test 5.4's storage-tier paths (GPU HBM to CPU DRAM /
+      NVMe) never state whether the peer is remote; local transfers
+      are pure intra-node PCIe with zero DUT involvement, and
+      TERMINOLOGY 1.2 excludes storage networking.  Restrict to
+      fabric-traversing tier pairs or label the test contextual.
+
+  I7. [F19] The wide-EP "scaling efficiency" formula, (EP=8 latency)
+      / (EP=N latency) x (N/8), is unbounded (~12.0 at EP=96 under
+      ideal weak scaling) and baselines the Ethernet fabric against
+      intra-node NVLink-class transport.  Drop the N/8 factor and
+      use EP=16 (smallest inter-node case) as the baseline, with the
+      intended scaling model stated.
+
+  I8. [F20] Appendix D opcode error: "0x0B (RDMA WRITE Last with
+      Immediate Data)" -- per the IBTA RC opcode table, Last-with-
+      Immediate is 0x09; 0x0B is Only-with-Immediate, a single-
+      packet opcode that cannot terminate a First/Middle sequence
+      (a conformant responder would NAK it).  The with-immediate
+      variants also carry a 4-byte ImmDt field missing from the
+      layout.
+
+  I9. [F21] Test 7.1's required heatmap (EP group size x batch size
+      x throughput) cannot be produced from its procedure, which
+      fixes B=128 and N=96 and sweeps neither dimension.  Add the
+      sweeps or fix the reporting format.
+
+  I10. [F22] The SUT-E tests never pin a model configuration: only
+      10.1 references the CFG-A..E matrix; 9.1 uses absolute request
+      rates with no capacity anchor; 11.1's headline SLO-bounded
+      throughput depends on a tester-declared SLO pair.  Require a
+      configuration ID (or full parameters) per SUT-E test, relative
+      request rates, and the SLO pair stated with results.
+
+  I11. [F24] The four-tier KPI framework vs TERMINOLOGY's three-tier
+      claim -- see 2.2.
+
+Discuss:
+
+  I12. [F34] The Appendix E worked example pairs M3 (k=2) with a
+      61-layer architecture whose published top-k is 8 (Table 7's
+      M4); with k=8 the decode aggregate is ~88 MB per dispatch and
+      the headline bandwidth ~180 GB/s, not ~45 GB/s.  Use M4 or
+      drop the architecture attribution.
+  I13. [F35] The decode-dispatch arithmetic is mutually inconsistent
+      (< 200 us/dispatch target vs 61 dispatches in a ~30 ms step vs
+      ITL_fabric < 5 ms imply three different per-dispatch budgets),
+      and whether ITL_fabric aggregates all layers -- and whether
+      "dispatch" includes the combine leg (which roughly doubles the
+      collectives/s and bandwidth aggregates) -- is undefined.
+  I14. [F36] The 7.2 routing modes are trained-model properties; the
+      synthetic emulation (token-to-expert distribution, skew,
+      capacity factor per mode) is never specified.
+  I15. [F37] 12.2's autoscaling components (b)/(c) measure
+      orchestration and serving-software behavior, not the DUT; the
+      simulated autoscaler is unspecified.
+  I16. [F38] 12.1 scale limit: up to 8,192 GPUs with no emulation
+      guidance, and a 10% degradation rule functioning as an
+      undisclaimed acceptance criterion -- see 2.3.
+  I17. [F39] Appendix B's TTFT_fabric < 300 ms is 60% of the < 500
+      ms TTFT budget, contradicting "within a fraction of the target
+      TTFT SLO" and the prefill-dominance statements.  Justify or
+      restate as a fraction.
+
+Minor:
+
+  - [F87] Table 4 "Primary Throughput KPIs" include a cache-hit
+    percentage and a fairness index; JFI_decode is ambiguous (one
+    KPI or three); Fabric_Goodput is given an SUT-E measurement
+    point.
+  - [F88] Test 5.1 requires 1 GB messages; the 3.4.1 generator
+    minimum stops at 256 MB.
+  - [F90] 5.2 mixes two non-equivalent completion definitions
+    (wire-level completion signal vs remote CQ polling) and starts
+    timing at PUT-verb initiation, which is host-side, contradicting
+    the NIC-to-NIC boundary.
+  - [F91] DUT assignments conflict: 5.1 says the DUT is the fabric
+    path (DUT-F) while Tables 5/11 assign the same measurements to
+    DUT-N/DUT-PD; several KPIs are mapped to tests that never
+    collect them.
+  - [F92] Appendix E's "inter-node traffic" aggregates include the
+    672 intra-node pairs (EP=96 across 12 x 8 nodes: only 96 x 88 =
+    8,448 of 9,120 ordered pairs cross the fabric; fabric-visible
+    figures are ~7% lower).
+  - [F93] "Aggregate" is used with two meanings differing by N=96
+    within one appendix (Table 15 "1-10 MB aggregate" vs the worked
+    "~700 MB aggregate").
+  - [F94] B in T_dispatch is unscoped (per-GPU vs global batch); the
+    worked numbers only reproduce under the per-GPU reading.
+  - [F95] "Typical MTU for RoCEv2 deployments is 4096 bytes"
+    conflates IB path MTU with Ethernet MTU (an IB MTU of 4096 needs
+    ~4200-byte Ethernet frames).
+  - [F96] The GPU-NIC PCIe BW health indicator measures a segment
+    1.2 declares out of scope, and "PCIe Gen5 x16" is generation-
+    specific.
+  - [F97] 10.2's "single long-output request" yields at most ~2,047
+    ITL samples against a 10,000-sample requirement; repetition
+    count and concurrency are unstated.
+  - [F98] 7.4 leaves the EP dispatch workload unparameterized (no
+    Table 7 row, layer count, rate, or dispatch mode).
+  - [F99] 1.3 attributes a "minimum 20 trials" convention to RFC
+    2544, which defines no such convention; many tests specify no
+    trial count or duration at all.
+  - [F101] References: RFC 8239 is absent although Section 8 is RFC
+    8239 subject matter (and TERMINOLOGY says the companions "extend
+    RFC 8239"); RFC 2889 and RFC 6349 are normative but essentially
+    unused; RFC 3849 is informative despite RECOMMENDED use; the
+    IBTA spec is uncited in Appendix D.
+  - [F105] 13.1's triggers are lowercase prose (the training soak
+    uses MUST), and a 1% TTFT-P99-variation trigger is tighter than
+    normal run-to-run variation.
+  - [F106] Appendix E Table 15's "24 QPs per connection" / "8-16
+    QPs" are DeepEP implementation defaults presented as generic
+    dispatch-mode characteristics, uncited.
+
+Nits: garbled negative-scope sentence in 1.2 and a wrong cross-
+reference for the DUT boundary diagram (it is in 3.2, not 3.3)
+[F125]; "k. highest-scoring experts" stray period, vague "the
+appendix" forward reference, leaked markup in Table 9's CFG-E row
+[F126]; BusBW never defines GB (decimal vs binary) while Table 7
+asserts exact equality for truncated byte values [F127]; soak
+sampling intervals differ 15x between the companions (60 s vs 15
+min) [F128]; running headers and IANA phrasing inconsistent across
+the set [F129]; PUT/GET vs WRITE/READ verb naming (state PUT = RDMA
+WRITE once, or unify) [F132].
+
+
+6. Verified-correct items (no action needed)
+
+For balance, items this review specifically re-verified and found
+correct: all S_KV worked values (Table 9 CFG-A..D at 4K/32K/128K
+contexts and the Appendix F step-by-step computation), the
+T_dispatch matrix arithmetic (M1-M4), the BusBW worked example (175
+GB/s), and the 9,120-pair / ~700 MB / ~22 MB / ~2,000 dispatches/s
+arithmetic (modulo the labeling issues in F04/F92/F34); RoCEv2 UDP
+port 4791 and the IBTA Annex A17 (September 2014) citation; the UEC
+1.0 transport service set (ROD/RUD/RUDI/UUD), sublayer names
+(SES/PDS/CMS/TSS), and optional link-layer features (LLR, CBFC,
+PRI); the DCQCN and Meta-RoCE DOIs; the RFC 2544 Section 26 latency
+tag-at-60s convention as applied in TRAINING 5.2; and the Jain
+fairness index citation (DEC TR-301, 1984).
+
+
+7. Summary of top recommendations
+
+  1. Fix the normative-language model in both methodology documents
+     and move reporting requirements out of terminology definitions
+     (or declare them explicitly).  [F11, F26]
+  2. Reconcile the KPI tier taxonomy across all three documents.
+     [F23, F24, F49]
+  3. Reconcile the DUT/SUT treatment of NICs; adopt the DUT-S/F/N
+     taxonomy set-wide or reclassify.  [F25, F14, F107]
+  4. Do a UEC 1.0 alignment pass on all UET material.  [F03, F07,
+     F08, F09, F30, F40-F43, F41]
+  5. Remove or relabel all threshold/grading content.  [F12, F13,
+     F32, F38, F104]
+  6. Fix the T_dispatch per-accelerator vs per-pair labeling and the
+     related Appendix E aggregates.  [F04, F92, F34, F35]
+  7. Restrict zero packet loss to lossless RoCEv2; define UET loss
+     treatment separately.  [F03, F06]
+  8. Fix the IBTA opcode and add ImmDt in inference Appendix D.
+     [F20]
+  9. Define "fabric capacity" and background traffic; pin model
+     configurations for SUT-E tests; fix timestamp-accuracy
+     requirements.  [F17, F22, F16]
+ 10. Repair the roofline/overlap metrics so JCT Ratio < 1.0 and
+     negative Overlap_Fraction are impossible or explicitly
+     interpreted.  [F05, F10]
+
+-- end of review --
